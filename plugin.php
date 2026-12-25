@@ -3,7 +3,7 @@
  * Plugin Name: DEV-PW
  * Plugin URI: https://github.com/Devstia/hcpp-dev-pw
  * Description: Local root CA and *.dev.pw wildcard certificate for the Devstia Personal Web virtual machine; trusted panel and website HTTPS.
- * Version: 2.0.0
+ * Version: 2.1.0
  * Author: Stephen J. Carnam
  */
 
