@@ -1,14 +1,48 @@
 #!/bin/bash
+# hcpp-devpw install: local root CA + *.dev.pw wildcard leaf, installed into
+# the Hestia panel nginx config. Idempotent; safe to re-run after updates.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
 
-# Devstia branding and conveinence features
-/usr/local/hestia/bin/v-change-sys-config-value LOGIN_STYLE old
-cp -r /usr/local/hestia/plugins/dev-pw/images/* /usr/local/hestia/web/images/
+HERE="$(cd "$(dirname "$0")" && pwd)"
+say()  { echo "## $*"; }
+warn() { echo "## WARNING: $*" >&2; }
 
-# Advanced phpMyAdmin SSO
-cp /usr/local/hestia/plugins/dev-pw/dev-pw-sso.php /etc/phpmyadmin/conf.d/dev-pw-sso.php
+say "hcpp-devpw $(sed -n 's/^ \* Version: //p' "$HERE/plugin.php")"
 
-# Update localhost web domain
-./update
+if ! command -v openssl >/dev/null 2>&1; then
+    apt-get update -q >/dev/null 2>&1 || true
+    apt-get install -y -q openssl >/dev/null 2>&1 || warn "could not install openssl"
+fi
 
-# Notify installation has finished
-/usr/local/hestia/bin/v-add-user-notification admin "DEV-PW" "<span>&#127811;</span> DEV-PW plugin has finished installing."
+install -m 0755 "$HERE/bin/devpw-cert" /usr/local/bin/devpw-cert
+
+cat > /etc/systemd/system/hcpp-devpw-renew.service <<'EOF'
+[Unit]
+Description=Renew the Devstia *.dev.pw wildcard certificate when near expiry
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/devpw-cert renew
+EOF
+
+cat > /etc/systemd/system/hcpp-devpw-renew.timer <<'EOF'
+[Unit]
+Description=Weekly Devstia *.dev.pw certificate renewal check
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+Unit=hcpp-devpw-renew.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now hcpp-devpw-renew.timer >/dev/null 2>&1 || warn "could not enable renewal timer"
+
+/usr/local/bin/devpw-cert setup
+
+say "devpw-cert done; CA at /etc/hcpp-devpw/ca.crt"

@@ -1,4 +1,23 @@
 #!/bin/bash
+# hcpp-devpw uninstall: stop the renewal timer, restore the panel's original
+# certificate (if backed up), remove the CA, leaf and CLI.
+set -eo pipefail
 
-# Remove Advanced phpMyAdmin SSO
-rm -rf /etc/phpmyadmin/conf.d/dev-pw-sso.php
+say()  { echo "## $*"; }
+warn() { echo "## WARNING: $*" >&2; }
+
+systemctl disable --now hcpp-devpw-renew.timer >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/hcpp-devpw-renew.service \
+      /etc/systemd/system/hcpp-devpw-renew.timer
+systemctl daemon-reload >/dev/null 2>&1 || true
+
+if [ -f /etc/hcpp-devpw/orig/certificate.crt ] && [ -f /etc/hcpp-devpw/orig/certificate.key ]; then
+    install -m 640 -o root -g mail /etc/hcpp-devpw/orig/certificate.crt /usr/local/hestia/ssl/certificate.crt
+    install -m 640 -o root -g mail /etc/hcpp-devpw/orig/certificate.key /usr/local/hestia/ssl/certificate.key
+    say "panel certificate restored"
+    systemctl restart hestia >/dev/null 2>&1 || true
+fi
+
+rm -f /usr/local/bin/devpw-cert
+rm -rf /etc/hcpp-devpw
+say "removed; delete the Devstia Local CA from the macOS System keychain by hand if desired"

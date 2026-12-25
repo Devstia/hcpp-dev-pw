@@ -1,0 +1,105 @@
+#!/bin/bash
+# devpw-cert — Devstia local root CA + *.dev.pw wildcard certificate.
+#
+#   devpw-cert setup    create the CA (if absent) and the leaf, install the
+#                       leaf into Hestia's panel nginx config, restart Hestia
+#   devpw-cert renew    re-issue the leaf when it expires within 30 days
+#   devpw-cert status   print the CA and leaf details
+#
+# Apple's trustd caps TLS server certificates from ANY root (including user
+# added CAs) at 825 days, so the leaf is issued for 397 days and renewed.
+# The CA itself is valid for 10 years; replacing it needs re-trust on macOS.
+set -euo pipefail
+
+ETC=/etc/hcpp-devpw
+HESTIA_SSL=/usr/local/hestia/ssl
+CA_DAYS=3650
+LEAF_DAYS=397
+RENEW_WITHIN=$((30 * 86400))
+SAN="DNS:*.dev.pw,DNS:dev.pw,DNS:cp.dev.pw"
+CA_CN="Devstia Local CA"
+
+ensure_ca() {
+    [ -f "$ETC/ca.key" ] && [ -f "$ETC/ca.crt" ] && return 0
+    mkdir -p "$ETC"
+    chmod 700 "$ETC"
+    echo "devpw-cert: creating root CA ($CA_CN, $CA_DAYS days)"
+    openssl req -x509 -newkey rsa:4096 -sha256 -nodes -days "$CA_DAYS" \
+        -keyout "$ETC/ca.key" -out "$ETC/ca.crt" \
+        -subj "/O=Virtuosoft/CN=$CA_CN" \
+        -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+    chmod 600 "$ETC/ca.key"
+    chmod 644 "$ETC/ca.crt"
+}
+
+leaf_ok() {
+    [ -f "$ETC/devpw.crt" ] || return 1
+    openssl x509 -in "$ETC/devpw.crt" -noout -checkend "$RENEW_WITHIN" >/dev/null 2>&1
+}
+
+gen_leaf() {
+    ensure_ca
+    umask 077
+    cat > "$ETC/leaf.ext" <<EOF
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=$SAN
+EOF
+    echo "devpw-cert: issuing *.dev.pw leaf ($LEAF_DAYS days)"
+    openssl req -newkey rsa:2048 -nodes -keyout "$ETC/devpw.key" \
+        -out "$ETC/devpw.csr" -subj "/O=Virtuosoft/CN=*.dev.pw" >/dev/null 2>&1
+    openssl x509 -req -in "$ETC/devpw.csr" -CA "$ETC/ca.crt" -CAkey "$ETC/ca.key" \
+        -CAcreateserial -out "$ETC/devpw.crt" -days "$LEAF_DAYS" -sha256 \
+        -extfile "$ETC/leaf.ext" >/dev/null 2>&1
+    cat "$ETC/devpw.crt" "$ETC/ca.crt" > "$ETC/fullchain.crt"
+    chmod 600 "$ETC/devpw.key"
+    chmod 644 "$ETC/devpw.crt" "$ETC/fullchain.crt"
+    rm -f "$ETC/devpw.csr" "$ETC/leaf.ext"
+}
+
+install_panel() {
+    # Keep the first set of panel certs so uninstall can put them back.
+    if [ ! -f "$ETC/orig/certificate.crt" ] && [ -f "$HESTIA_SSL/certificate.crt" ]; then
+        mkdir -p "$ETC/orig"
+        cp -a "$HESTIA_SSL/certificate.crt" "$HESTIA_SSL/certificate.key" "$ETC/orig/" 2>/dev/null || true
+    fi
+    install -m 640 -o root -g mail "$ETC/fullchain.crt" "$HESTIA_SSL/certificate.crt"
+    install -m 640 -o root -g mail "$ETC/devpw.key" "$HESTIA_SSL/certificate.key"
+    systemctl restart hestia >/dev/null 2>&1 || true
+}
+
+setup() {
+    umask 077
+    ensure_ca
+    leaf_ok || gen_leaf
+    install_panel
+    echo "devpw-cert: installed (panel uses *.dev.pw wildcard)"
+}
+
+renew() {
+    if leaf_ok; then
+        echo "devpw-cert: leaf still valid"
+        return 0
+    fi
+    gen_leaf
+    install_panel
+    echo "devpw-cert: renewed *.dev.pw leaf"
+}
+
+status() {
+    if [ ! -f "$ETC/devpw.crt" ]; then
+        echo "devpw-cert: not installed"
+        exit 1
+    fi
+    openssl x509 -in "$ETC/ca.crt" -noout -subject -enddate
+    openssl x509 -in "$ETC/devpw.crt" -noout -subject -enddate -ext subjectAltName
+}
+
+case "${1:-status}" in
+    setup)  setup ;;
+    renew)  renew ;;
+    status) status ;;
+    *) echo "usage: $0 {setup|renew|status}" >&2; exit 2 ;;
+esac
